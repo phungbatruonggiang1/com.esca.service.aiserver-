@@ -1,0 +1,26 @@
+[Unit]
+Description=ESCA AI server on the board (anomaly scoring, speech, corpus)
+Requires=dbus.socket
+After=dbus.socket esca-guardd.service
+Before=esca-platform.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/sbin/esca-aiserverd
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+WatchdogSec=15s
+User=esca-ai
+SupplementaryGroups=esca video render
+StateDirectory=esca/corpus-in
+# StateDirectory gives /var/lib/esca/corpus-in to esca-ai.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=1500M
+
+[Install]
+WantedBy=esca-platform.target

@@ -1,0 +1,75 @@
+cmake_minimum_required(VERSION 3.16)
+project(esca-aiserver VERSION 0.1.0 LANGUAGES CXX)
+
+# esca-aiserverd (SDD-43): the AI server's HTTP contract on the board.
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+include(GNUInstallDirs)
+find_package(PkgConfig REQUIRED)
+find_package(nlohmann_json 3 REQUIRED)
+find_package(Threads REQUIRED)
+pkg_check_modules(ESCACORE REQUIRED IMPORTED_TARGET esca-core)
+find_library(ESCA_AICLIENT_LIB NAMES esca-aiclient REQUIRED)
+find_path(ESCA_AI_INCLUDE_DIR esca/ai/client.hpp REQUIRED)
+
+add_compile_options(-Wall -Wextra)
+
+add_library(aiserver-logic STATIC
+    src/features.cpp src/vqvae.cpp src/audio.cpp src/http.cpp src/corpus.cpp src/speech.cpp)
+target_include_directories(aiserver-logic PUBLIC src)
+target_link_libraries(aiserver-logic PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
+
+# Speech engines are optional: without one, its endpoint answers 503 and
+# /v1/health says why; the anomaly endpoints never depend on them.
+find_library(WHISPER_LIB NAMES whisper)
+find_path(WHISPER_INCLUDE_DIR whisper.h)
+if(WHISPER_LIB AND WHISPER_INCLUDE_DIR)
+    message(STATUS "STT: whisper.cpp at ${WHISPER_LIB}")
+    target_compile_definitions(aiserver-logic PRIVATE ESCA_AISERVER_WHISPER=1)
+    target_include_directories(aiserver-logic PRIVATE ${WHISPER_INCLUDE_DIR})
+    target_link_libraries(aiserver-logic PUBLIC ${WHISPER_LIB})
+    if(WHISPER_LIB MATCHES "\\.a$")
+        # A static whisper.cpp brings its ggml as static libraries too.
+        foreach(g ggml ggml-cpu ggml-base)
+            find_library(GGML_${g} NAMES lib${g}.a)
+            if(GGML_${g})
+                target_link_libraries(aiserver-logic PUBLIC ${GGML_${g}})
+            endif()
+        endforeach()
+        target_link_libraries(aiserver-logic PUBLIC m)
+    endif()
+else()
+    message(STATUS "STT: no whisper.cpp")
+endif()
+find_library(ESPEAK_LIB NAMES espeak)
+find_path(ESPEAK_INCLUDE_DIR espeak/speak_lib.h)
+if(ESPEAK_LIB AND ESPEAK_INCLUDE_DIR)
+    message(STATUS "TTS: eSpeak at ${ESPEAK_LIB}")
+    target_compile_definitions(aiserver-logic PRIVATE ESCA_AISERVER_ESPEAK=1)
+    target_include_directories(aiserver-logic PRIVATE ${ESPEAK_INCLUDE_DIR})
+    target_link_libraries(aiserver-logic PUBLIC ${ESPEAK_LIB})
+else()
+    message(STATUS "TTS: no eSpeak")
+endif()
+
+add_executable(esca-aiserverd src/main.cpp)
+target_include_directories(esca-aiserverd PRIVATE ${ESCA_AI_INCLUDE_DIR})
+target_link_libraries(esca-aiserverd PRIVATE aiserver-logic PkgConfig::ESCACORE ${ESCA_AICLIENT_LIB})
+install(TARGETS esca-aiserverd RUNTIME DESTINATION ${CMAKE_INSTALL_SBINDIR})
+
+install(DIRECTORY data/systemd/ DESTINATION ${CMAKE_INSTALL_LIBDIR}/systemd/system)
+install(DIRECTORY data/dbus/ DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/system.d)
+install(DIRECTORY data/defaults/ DESTINATION ${CMAKE_INSTALL_DATADIR}/esca)
+
+option(ESCA_AISERVER_TESTS "Build the tests" ON)
+if(ESCA_AISERVER_TESTS)
+    add_executable(model-test test/model_test.cpp)
+    target_link_libraries(model-test PRIVATE aiserver-logic)
+    add_executable(http-test test/http_test.cpp)
+    target_link_libraries(http-test PRIVATE aiserver-logic)
+    enable_testing()
+    add_test(NAME model-test COMMAND model-test ${CMAKE_CURRENT_SOURCE_DIR}/test/golden ${ESCA_TEST_MODEL})
+    add_test(NAME http-test COMMAND http-test)
+endif()
